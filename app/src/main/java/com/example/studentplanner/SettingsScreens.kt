@@ -31,7 +31,7 @@ import java.time.LocalDate
 enum class Page(val title: String) {
     Planners("Planners"), Notifications("Notifications"), Timetable("Timetable and Calendar"), Terms("Terms"),
     Holidays("Holidays"), Backup("Backup and restore"), Look("Look and appearance"), Advanced("Advanced"),
-    About("About"), Grading("Grading systems"), AI("AI"),
+    About("About"), Grading("Grading systems"), AI("AI"), Update("Update"),
 }
 
 @Composable
@@ -40,7 +40,7 @@ fun SettingsScreen(nav: Nav) {
         Page.Planners to Icons.Outlined.Layers, Page.Notifications to Icons.Outlined.Notifications,
         Page.Timetable to Icons.Outlined.TableChart, Page.Terms to Icons.Outlined.DateRange,
         Page.Holidays to Icons.Outlined.BeachAccess, Page.Backup to Icons.Outlined.Backup,
-        Page.Look to Icons.Outlined.Palette, Page.AI to Icons.Outlined.AutoAwesome, Page.Advanced to Icons.Outlined.Tune, Page.About to Icons.Outlined.Info,
+        Page.Look to Icons.Outlined.Palette, Page.AI to Icons.Outlined.AutoAwesome, Page.Update to Icons.Outlined.SystemUpdate, Page.Advanced to Icons.Outlined.Tune, Page.About to Icons.Outlined.Info,
     )
     Column(Modifier.verticalScroll(rememberScrollState()).padding(listPadding)) {
         Section {
@@ -78,11 +78,12 @@ fun SettingsPage(vm: PlannerViewModel, nav: Nav, page: Page) {
                 Page.Look -> Look(vm)
                 Page.Advanced -> Advanced(vm, nav)
                 Page.About -> Section {
-                    Entry("Student Planner", "Version 1.0", icon = Icons.Outlined.Info)
+                    Entry("Student Planner", "Version ${Updates.current(LocalContext.current)}", icon = Icons.Outlined.Info)
                     Entry("Your data stays on this phone", "No account, no ads. AI features send only what you give them", icon = Icons.Outlined.Lock)
                 }
                 Page.Grading -> Grading(vm)
                 Page.AI -> AiSettings()
+                Page.Update -> UpdateSettings()
             }
         }
     }

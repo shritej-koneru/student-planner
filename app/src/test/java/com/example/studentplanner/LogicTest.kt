@@ -347,3 +347,13 @@ class AiMemoryTest {
         assertEquals("", AiMemory(true).block())
     }
 }
+
+class UpdateTest {
+    @Test fun comparesVersions() {
+        assertTrue(isNewer("v1.1", "1.0"))
+        assertTrue(isNewer("v2.0", "1.9.9"))
+        assertTrue(isNewer("1.0.1", "1.0"))
+        assertFalse(isNewer("v1.0", "1.0"))
+        assertFalse(isNewer("v0.9", "1.0"))
+    }
+}

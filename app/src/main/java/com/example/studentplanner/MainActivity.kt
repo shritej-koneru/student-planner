@@ -104,6 +104,18 @@ private fun App(vm: PlannerViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val chats = remember { mutableMapOf<Boolean, AiChats>() }
     remember { AiMemoryStore.init(context) }
+    // On start: tidy up an installed update's leftover file, then look for a newer release.
+    LaunchedEffect(Unit) {
+        Updates.cleanUp(context)
+        Updates.check(context, popupIfNew = true)
+    }
+    if (Updates.popup) AlertDialog(
+        onDismissRequest = { Updates.popup = false },
+        title = { Text("Update available") },
+        text = { Text("Student Planner ${Updates.release?.version?.trimStart('v', 'V')} is available. You have ${Updates.current(context)}.") },
+        confirmButton = { TextButton({ Updates.popup = false; nav.push(Route.SettingsPage(Page.Update)) }) { Text("Show update") } },
+        dismissButton = { TextButton({ Updates.popup = false }) { Text("Ignore") } },
+    )
     BackHandler(enabled = nav.canPop) { nav.pop() }
 
     // Deeper screens slide in from the right and back out again; side menu screens cross-fade.
