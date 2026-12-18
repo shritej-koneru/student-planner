@@ -20,7 +20,7 @@ Everything stays on your phone. There are no accounts, ads, cloud sync or premiu
 - **Homework from a photo.** Snap your homework diary and get tasks with dates and subjects to tick and add.
 - **AI memory.** The AI offers to remember lasting facts (a pass mark, your batch). You see, edit and delete everything it remembers, or switch it off.
 - **Saved chat histories**, several chats for each AI screen.
-- **In-app updates.** *Settings → Update* checks this repository's latest release, downloads the APK and opens the installer. The app also checks when it starts and offers a popup if a newer version exists.
+- **In-app updates.** *Settings → Update* checks this repository's latest release and opens its page so you can download the APK. The app also checks when it starts and offers a popup if a newer version exists.
 
 AI features are optional. You bring your own key for ChatGPT (OpenAI), Claude, Gemini, NVIDIA or any OpenAI-compatible endpoint under *Settings → AI*. Keys are encrypted on the device with the Android Keystore. When you use an AI feature, the relevant planner data (never phone numbers or emails) and your questions are sent to the provider you chose.
 
