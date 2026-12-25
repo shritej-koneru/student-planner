@@ -104,6 +104,7 @@ private fun App(vm: PlannerViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val chats = remember { mutableMapOf<Boolean, AiChats>() }
     remember { AiMemoryStore.init(context) }
+    remember { Local.app = context.applicationContext }
     // On start: look for a newer release.
     LaunchedEffect(Unit) {
         Updates.check(context, popupIfNew = true)

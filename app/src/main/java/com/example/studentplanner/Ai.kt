@@ -35,6 +35,7 @@ enum class AiProvider(val label: String, val url: String, val defaultModel: Stri
     Nvidia("NVIDIA", "https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     Gemini("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
     Custom("Custom endpoint", ""),
+    Local("On this phone (offline)", ""),
 }
 
 @Serializable
@@ -43,15 +44,17 @@ data class AiConfig(
     val keys: Map<AiProvider, String> = emptyMap(),
     val models: Map<AiProvider, String> = emptyMap(),
     val customUrl: String = "",
+    val reading: Reading = Reading.Auto,
 ) {
     val key get() = keys[active].orEmpty().trim()
-    val model get() = models[active]?.trim().orEmpty().ifEmpty { active.defaultModel }
+    val localModel get() = LocalModel.entries.firstOrNull { it.name == models[AiProvider.Local] } ?: LocalModel.Qwen
+    val model get() = if (active == AiProvider.Local) localModel.label else models[active]?.trim().orEmpty().ifEmpty { active.defaultModel }
     val url get() = if (active == AiProvider.Custom) {
         customUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
     } else active.url
 
     /** A custom server may not want a key; the others always do. */
-    val ready get() = url.isNotEmpty() && model.isNotEmpty() && (key.isNotEmpty() || active == AiProvider.Custom)
+    val ready get() = if (active == AiProvider.Local) Local.app?.let { Local.has(it, localModel) } == true else url.isNotEmpty() && model.isNotEmpty() && (key.isNotEmpty() || active == AiProvider.Custom)
 }
 
 /**
@@ -185,14 +188,17 @@ private fun http(config: AiConfig, path: String, body: JsonObject?): JsonObject 
         if (code !in 200..299) {
             val detail = (json?.get("error") as? JsonObject)?.get("message").string()
                 ?: json?.get("detail").string() ?: text.take(200)
+            if (code == 400 && listOf("multimodal", "image_url", "image input", "images are not", "vision", "does not support image").any { detail.contains(it, true) }) throw NoImages()
             val why = when (code) {
                 401, 403 -> "The API key was rejected."
                 404 -> "That address or model was not found."
                 413 -> "The file is too large for this model."
                 429 -> "Too many requests, or no credit left on this key."
+                502, 503 -> "The provider's server is busy or down right now. Wait a minute and try again."
+                504 -> "The provider took too long to answer. Try again, or use a smaller file."
                 else -> "The provider returned error $code."
             }
-            throw AiError("$why ${detail.take(300)}".trim())
+            throw Busy("$why ${detail.take(300)}".trim(), code == 502 || code == 503)
         }
         return json ?: throw AiError("The reply was not understood. Check the endpoint address.")
     } catch (e: java.io.IOException) {
@@ -202,8 +208,33 @@ private fun http(config: AiConfig, path: String, body: JsonObject?): JsonObject 
     }
 }
 
-fun askAi(config: AiConfig, system: String, messages: List<AiMessage>): String =
-    replyText(config.active, http(config, if (config.active == AiProvider.Claude) "/messages" else "/chat/completions", requestBody(config, system, messages)))
+/** The chosen model can't take images or PDF pages. */
+private class NoImages : AiError("This model can't read images.")
+/** A provider error; [again] marks the ones worth retrying (server busy or down). */
+private class Busy(message: String, val again: Boolean) : AiError(message)
+
+fun askAi(config: AiConfig, system: String, messages: List<AiMessage>): String {
+    if (config.active == AiProvider.Local) return Local.ask(Local.app!!, config.localModel, system, messages)
+    val path = if (config.active == AiProvider.Claude) "/messages" else "/chat/completions"
+    // "Read text on this phone": pictures never leave the phone, only their text does.
+    var send = if (config.reading == Reading.Ocr) Ocr.convert(messages) else messages
+    var wait = 0
+    while (true) {
+        try {
+            return replyText(config.active, http(config, path, requestBody(config, system, send)))
+        } catch (e: NoImages) {
+            // The model can't see pictures: read them on the phone and send the text instead.
+            if (config.reading == Reading.Images || send !== messages) {
+                throw AiError("${config.model} can't read images. In Settings > AI, set Reading files to \"Read text on this phone\", or choose a model that can see images.")
+            }
+            send = Ocr.convert(messages)
+        } catch (e: Busy) {
+            // A busy server (502/503) answers fast and often recovers within seconds: retry up to three times. A 504 already waited a long time, so it is not repeated.
+            if (!e.again || wait >= 3) throw e
+            Thread.sleep(longArrayOf(5_000L, 15_000L, 30_000L)[wait++])
+        }
+    }
+}
 
 fun listModels(config: AiConfig): List<String> {
     val response = http(config, if (config.active == AiProvider.Claude) "/models?limit=100" else "/models", null)
@@ -429,7 +460,11 @@ fun parseDraft(reply: String, prefs: AiPrefs, today: LocalDate = LocalDate.now()
     // Models like to wrap JSON in a sentence or a code fence.
     val root = runCatching {
         Json.parseToJsonElement(reply.substring(reply.indexOf('{'), reply.lastIndexOf('}') + 1)) as JsonObject
-    }.getOrElse { throw AiNote(reply.trim().take(600)) }
+    }.getOrElse {
+        // JSON that stops half-way means the model ran out of room (common with small on-device models).
+        if ('{' in reply) throw AiNote("The answer was cut off or was not a valid timetable, so nothing was changed. A small model may not have room for this file: try a larger model, a smaller file, or type the classes instead.")
+        throw AiNote(reply.trim().take(600))
+    }
     val notes = root["notes"].string().orEmpty()
     fun objects(key: String) = (root[key] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
     fun JsonObject.text(key: String) = get(key).string()?.trim().orEmpty()
@@ -611,7 +646,11 @@ fun tasksSystemPrompt(subjects: List<Subject>, today: LocalDate = LocalDate.now(
 fun parseTasks(reply: String, subjects: List<Subject>, today: LocalDate = LocalDate.now()): Pair<List<FoundTask>, String> {
     val root = runCatching {
         Json.parseToJsonElement(reply.substring(reply.indexOf('{'), reply.lastIndexOf('}') + 1)) as JsonObject
-    }.getOrElse { throw AiNote(reply.trim().take(600)) }
+    }.getOrElse {
+        // JSON that stops half-way means the model ran out of room (common with small on-device models).
+        if ('{' in reply) throw AiNote("The answer was cut off or was not a valid timetable, so nothing was changed. A small model may not have room for this file: try a larger model, a smaller file, or type the classes instead.")
+        throw AiNote(reply.trim().take(600))
+    }
     val notes = root["notes"].string().orEmpty()
     val found = (root["tasks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { item ->
         fun text(key: String) = item[key].string()?.trim().orEmpty()

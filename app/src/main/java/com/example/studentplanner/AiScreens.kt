@@ -83,12 +83,13 @@ fun AiSettings() {
     Section {
         AiProvider.entries.forEach {
             Entry(
-                it.label, if (config.keys[it].isNullOrBlank()) "" else "Key added",
+                it.label, if (it == AiProvider.Local) "No key, works offline" else if (config.keys[it].isNullOrBlank()) "" else "Key added",
                 leading = { RadioButton(it == provider, null) }, onClick = { change(config.copy(active = it)) },
             )
         }
     }
     Label(provider.label)
+    if (provider == AiProvider.Local) LocalPanel(config) { change(it) } else
     Section {
         if (provider == AiProvider.Custom) {
             Field(config.customUrl, "Endpoint link (https://…/v1)") { change(config.copy(customUrl = it)) }
@@ -126,10 +127,20 @@ fun AiSettings() {
         }
         if (status.isNotEmpty()) Text(status, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
     }
+    if (provider != AiProvider.Local) Label("Reading files")
+    if (provider != AiProvider.Local) Section {
+        listOf(
+            Triple(Reading.Auto, "Automatic", "Send pictures. If the model can't see images, read the text on this phone instead"),
+            Triple(Reading.Ocr, "Read text on this phone", "Works with any model. Only the text leaves your phone, not the picture"),
+            Triple(Reading.Images, "Send the pictures", "Needs a model that can see images"),
+        ).forEach { (mode, title, detail) ->
+            Entry(title, detail, leading = { RadioButton(config.reading == mode, null) }, onClick = { change(config.copy(reading = mode)) })
+        }
+    }
     Text(
         "Keys are encrypted and stay on this phone. They are never in backups or shared files. " +
             "What you upload or ask is sent to the provider you pick, and may cost money on your key. Chat with AI also sends your timetable, homework, grades and attendance (never phone numbers or emails). " +
-            "To create a timetable from a picture or PDF, choose a model that can read images.",
+            "Pictures and PDFs can be read on this phone as text, so even a model without image support can create a timetable. Text from a photo can contain mistakes, so check the result.",
         Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 
@@ -193,7 +204,8 @@ private val saver = Json { ignoreUnknownKeys = true; encodeDefaults = true }
  */
 class AiSession(private val scope: CoroutineScope, val creating: Boolean, private val store: File, val id: String) {
     val items = mutableStateListOf<ChatItem>()
-    var file by mutableStateOf<AiFile?>(null)
+    /** Files attached and not yet sent. They go with the next message, whatever kind of chat this is. */
+    val files = mutableStateListOf<AiFile>()
     var prefs by mutableStateOf<AiPrefs?>(null)
 
     /** The timetable being changed: set when editing one, and once a design has been added. */
@@ -262,16 +274,29 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
     }
 
     fun attach(picked: AiFile) {
-        file = picked
-        history.clear()
-        val pages = picked.pages.size
-        items += ChatItem.User("📎 ${picked.name}" + if (pages > 1) " ($pages pages)" else "")
+        val room = MAX_PAGES - files.sumOf { it.pages.size }
+        val used = picked.pages.take(maxOf(room, 0))
+        if (used.isEmpty()) {
+            items += ChatItem.Failed("I can read $MAX_PAGES pages at a time and that many are attached already. Send your message first, then attach more.")
+            save()
+            return
+        }
+        val skipped = picked.skipped + picked.pages.size - used.size
+        files += AiFile(picked.name, used, skipped)
+        if (!designed) history.clear()
+        items += ChatItem.User("📎 ${picked.name}" + if (used.size > 1) " (${used.size} pages)" else "")
         items += ChatItem.Bot(
-            (if (picked.skipped > 0) "I can read $MAX_PAGES pages at a time, so the last ${picked.skipped} are left out. " else "Got it. ") +
-                "Check the choices below, then press Create timetable."
+            (if (skipped > 0) "I can read $MAX_PAGES pages at a time, so the last $skipped are left out. " else "Got it. ") +
+                when {
+                    !creating -> "Now ask your question about it."
+                    designed || editing -> "Tell me what to change or add using it."
+                    else -> "Check the choices below, then press Create timetable."
+                }
         )
         save()
     }
+
+    private fun pagesToSend() = files.flatMap { it.pages }
 
     private fun run(config: AiConfig, system: String, turn: AiMessage, answer: (String) -> ChatItem) {
         busy = true
@@ -287,6 +312,7 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
                     history += AiMessage(false, reply)
                 }
                 items += item
+                if (turn.images.isNotEmpty()) files.clear()
                 if (fact != null && AiMemoryStore.memory.enabled && !AiMemoryStore.has(fact)) items += ChatItem.Remember(fact)
             } catch (e: AiError) {
                 items += ChatItem.Failed(e.message.orEmpty())
@@ -306,17 +332,17 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
     /** Builds a new timetable from the file and notes. */
     fun create(config: AiConfig, prefs: AiPrefs, known: Planner) {
         val text = buildString {
-            append(if (file == null) "There is no file. Build the timetable from my description." else "Here is my timetable.")
+            append(if (files.isEmpty()) "There is no file. Build the timetable from my description." else "Here is my timetable.")
             if (notes.isNotEmpty()) append("\nMy notes:\n" + notes.joinToString("\n") { "- $it" })
         }
         val prompt = (createSystemPrompt(prefs) + AiMemoryStore.block()).also { system = it }
-        run(config, prompt, AiMessage(true, text, file?.pages.orEmpty())) { ChatItem.Preview(parseDraft(it, prefs, known = known)) }
+        run(config, prompt, AiMessage(true, text, pagesToSend())) { ChatItem.Preview(parseDraft(it, prefs, known = known)) }
     }
 
     /** Starts changing the timetable the planner already has. */
     fun startEdit(planner: Planner) {
         val config = planner.timetable ?: return
-        history.clear(); file = null
+        history.clear(); files.clear()
         target = planner.timetableId
         prefs = AiPrefs(planner.timetableName, config.mode, config.cycle, config.periods)
         system = editSystemPrompt(prefs!!, planner.toAiJson()) + AiMemoryStore.block()
@@ -330,7 +356,8 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
         val prefs = prefs ?: return
         items += ChatItem.User(text)
         val prompt = system ?: (createSystemPrompt(prefs) + AiMemoryStore.block()).also { system = it }
-        run(config, prompt, AiMessage(true, "Change request: $text\nReply with the whole updated timetable as JSON.")) {
+        val attached = if (files.isEmpty()) "" else "\nI attached another file. Use it for this change."
+        run(config, prompt, AiMessage(true, "Change request: $text$attached\nReply with the whole updated timetable as JSON.", pagesToSend())) {
             ChatItem.Preview(parseDraft(it, prefs, known = known))
         }
         save()
@@ -338,7 +365,7 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
 
     fun ask(config: AiConfig, context: String, question: String) {
         items += ChatItem.User(question)
-        run(config, chatSystemPrompt(context + AiMemoryStore.block()), AiMessage(true, question)) { ChatItem.Bot(it) }
+        run(config, chatSystemPrompt(context + AiMemoryStore.block()), AiMessage(true, question, pagesToSend())) { ChatItem.Bot(it) }
         save()
     }
 
@@ -474,11 +501,21 @@ fun AiScreen(vm: PlannerViewModel, nav: Nav, chats: AiChats) {
             )
         },
         bottomBar = {
-            if (config.ready) Row(
-                Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(8.dp),
+            if (config.ready) Column(Modifier.navigationBarsPadding().imePadding()) {
+              if (session.files.isNotEmpty()) FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  session.files.toList().forEach { f ->
+                      InputChip(
+                          true, { session.files.remove(f) }, { Text(f.name.take(26)) },
+                          leadingIcon = { Icon(Icons.Outlined.AttachFile, null, Modifier.size(18.dp)) },
+                          trailingIcon = { Icon(Icons.Outlined.Close, "Remove ${f.name}", Modifier.size(18.dp)) },
+                      )
+                  }
+              }
+              Row(
+                Modifier.fillMaxWidth().padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (session.creating && !session.editing) IconButton(pick, enabled = !session.busy) { Icon(Icons.Outlined.AttachFile, "Attach file") }
+              ) {
+                IconButton(pick, enabled = !session.busy) { Icon(Icons.Outlined.AttachFile, "Attach file") }
                 OutlinedTextField(
                     input, { input = it }, Modifier.weight(1f).focusRequester(focus),
                     placeholder = {
@@ -490,6 +527,7 @@ fun AiScreen(vm: PlannerViewModel, nav: Nav, chats: AiChats) {
                     shape = RoundedCornerShape(24.dp), maxLines = 4,
                 )
                 IconButton({ send(input) }, enabled = input.isNotBlank() && !session.busy) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+              }
             }
         },
     ) { inner ->
@@ -605,7 +643,7 @@ private fun <T> Choices(title: String, options: List<Pair<T, String>>, selected:
 @Composable
 private fun Setup(session: AiSession, config: AiConfig, pick: () -> Unit, planner: Planner) {
     val prefs = session.prefs ?: return
-    if (session.file == null && session.notes.isEmpty()) {
+    if (session.files.isEmpty() && session.notes.isEmpty()) {
         Button(pick, Modifier.fillMaxWidth()) {
             Icon(Icons.Outlined.UploadFile, null)
             Text("Upload screenshot or PDF", Modifier.padding(start = 8.dp))
@@ -644,7 +682,7 @@ private fun Setup(session: AiSession, config: AiConfig, pick: () -> Unit, planne
             Text("Edit \"${planner.timetableName}\" instead")
         }
         Text(
-            "Sends ${if (session.file != null) "your file and notes" else "your notes"} to ${config.active.label} (${config.model}).",
+            (if (config.reading == Reading.Ocr) "Reads ${if (session.files.isNotEmpty()) "your file on this phone and sends its text" else "nothing from a file;"} and your notes to " else "Sends ${if (session.files.isNotEmpty()) "your file and notes" else "your notes"} to ") + "${config.active.label} (${config.model}).",
             Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -718,4 +756,42 @@ private fun DraftCard(
             }
         }
     }
+}
+
+/** Choosing, downloading and deleting the models that run on the phone. */
+@Composable
+private fun LocalPanel(config: AiConfig, change: (AiConfig) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableStateOf(0) } // re-reads what is on disk after a download or delete
+    Section {
+        LocalModel.entries.forEach { model ->
+            val done = remember(tick, Local.progress[model]) { Local.has(context, model) }
+            val percent = Local.progress[model]
+            Entry(
+                model.label,
+                when {
+                    percent != null -> "Downloading… $percent%"
+                    done -> "Downloaded. ${model.note}"
+                    else -> "${"%.1f".format(model.mb / 1000.0)} GB download. ${model.note}"
+                },
+                leading = { RadioButton(config.localModel == model, null) },
+                onClick = { change(config.copy(models = config.models + (AiProvider.Local to model.name))) },
+            ) {
+                when {
+                    percent != null -> TextButton({ Local.cancel() }) { Text("Pause") }
+                    done -> IconButton({ Local.delete(context, model); tick++ }) { Icon(Icons.Outlined.Delete, "Delete ${model.label}") }
+                    else -> TextButton({
+                        scope.launch { withContext(Dispatchers.IO) { Local.download(context, model) }; tick++ }
+                    }) { Text(if (java.io.File(Local.file(context, model).path + ".part").exists()) "Resume" else "Download") }
+                }
+            }
+        }
+        if (Local.failure.isNotEmpty()) Text(Local.failure, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Text(
+        "Runs on this phone with no internet and no key. Downloading needs Wi-Fi and storage space; the file stays on this phone and can be deleted here. " +
+            "It is slower and less accurate than online models, and a photo or PDF is first read as text on the phone. Close other apps if it runs out of memory.",
+        Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }

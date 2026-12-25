@@ -18,6 +18,7 @@ Everything stays on your phone. There are no accounts, ads, cloud sync or premiu
 - **AI timetable from a photo or PDF.** Pick a screenshot, answer a few preference questions, preview the result and add it. Edit it afterwards by chatting ("move Art to Monday 14:00", "add the teacher's phone").
 - **Chat with AI** that sees your timetable, homework, exams, grades and attendance: "what's due before Friday?", "what do I need in the exam to reach my goal?".
 - **Homework from a photo.** Snap your homework diary and get tasks with dates and subjects to tick and add.
+- **Works offline, optionally.** Settings → AI → *On this phone* downloads an open model (Qwen2.5 1.5B, about 1.6 GB, or Gemma 4 E2B, about 2.5 GB) and runs it on the phone, with no key and no internet. Pictures and PDFs are read as text on the phone first (OCR), which also lets text-only online models take a screenshot. Needs a 64-bit ARM phone; offline answers are slower and less accurate than online models.
 - **AI memory.** The AI offers to remember lasting facts (a pass mark, your batch). You see, edit and delete everything it remembers, or switch it off.
 - **Saved chat histories**, several chats for each AI screen.
 - **In-app updates.** *Settings → Update* checks this repository's latest release and opens its page so you can download the APK. The app also checks when it starts and offers a popup if a newer version exists.
