@@ -298,11 +298,12 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
 
     private fun pagesToSend() = files.flatMap { it.pages }
 
-    private fun run(config: AiConfig, system: String, turn: AiMessage, answer: (String) -> ChatItem) {
+    /** [local], when given, replaces the single request to the model (the on-device model works in small steps). */
+    private fun run(config: AiConfig, system: String, turn: AiMessage, local: (() -> String)? = null, answer: (String) -> ChatItem) {
         busy = true
         job = scope.launch {
             try {
-                val raw = withContext(Dispatchers.IO) { askAi(config, system, history + turn) }
+                val raw = withContext(Dispatchers.IO) { local?.invoke() ?: askAi(config, system, history + turn) }
                 // In Chat with AI the model may end with "REMEMBER: fact"; that is offered to the user, not shown as text.
                 val (reply, fact) = if (creating) raw to null else splitRemember(raw)
                 val item = try { answer(reply) } catch (e: AiNote) { ChatItem.Bot(e.message.orEmpty()) }
@@ -322,6 +323,19 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
         }
     }
 
+    /** Blocking. Reads the pictures as text, then asks the on-device model piece by piece. */
+    private fun localCreate(config: AiConfig, prefs: AiPrefs, pages: List<String>, typed: List<String>): String {
+        val text = if (pages.isEmpty()) typed.joinToString("\n") else Ocr.read(pages)
+        val notes = if (pages.isEmpty()) emptyList() else typed
+        return LocalPlan.create({ system, part -> askAi(config, system, listOf(AiMessage(true, part))) }, prefs, text, notes)
+    }
+
+    private fun localChange(config: AiConfig, prefs: AiPrefs, base: String, request: String, pages: List<String>): String {
+        val extra = if (pages.isEmpty()) "" else "\nText from the attached file:\n" + Ocr.read(pages).take(1200)
+        val reply = askAi(config, LocalPlan.changePrompt(prefs, base), listOf(AiMessage(true, request + extra)))
+        return LocalPlan.applyCommands(base, reply, prefs)
+    }
+
     fun stop() {
         job?.cancel()
         busy = false
@@ -336,7 +350,10 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
             if (notes.isNotEmpty()) append("\nMy notes:\n" + notes.joinToString("\n") { "- $it" })
         }
         val prompt = (createSystemPrompt(prefs) + AiMemoryStore.block()).also { system = it }
-        run(config, prompt, AiMessage(true, text, pagesToSend())) { ChatItem.Preview(parseDraft(it, prefs, known = known)) }
+        val pages = pagesToSend(); val typed = notes.toList()
+        val onDevice: () -> String = { localCreate(config, prefs, pages, typed) }
+        val local = if (config.active == AiProvider.Local) onDevice else null
+        run(config, prompt, AiMessage(true, text, pagesToSend()), local) { ChatItem.Preview(parseDraft(it, prefs, known = known)) }
     }
 
     /** Starts changing the timetable the planner already has. */
@@ -357,7 +374,11 @@ class AiSession(private val scope: CoroutineScope, val creating: Boolean, privat
         items += ChatItem.User(text)
         val prompt = system ?: (createSystemPrompt(prefs) + AiMemoryStore.block()).also { system = it }
         val attached = if (files.isEmpty()) "" else "\nI attached another file. Use it for this change."
-        run(config, prompt, AiMessage(true, "Change request: $text$attached\nReply with the whole updated timetable as JSON.", pagesToSend())) {
+        val pages = pagesToSend()
+        // The on-device model writes short commands, not the whole timetable.
+        val base = history.lastOrNull { !it.fromUser && it.text.contains("\"classes\":[{") }?.text ?: if (editing) known.toAiJson() else null
+        val local = if (config.active == AiProvider.Local && base != null) ({ localChange(config, prefs, base, text, pages) }) else null
+        run(config, prompt, AiMessage(true, "Change request: $text$attached\nReply with the whole updated timetable as JSON.", pages), local) {
             ChatItem.Preview(parseDraft(it, prefs, known = known))
         }
         save()

@@ -445,7 +445,7 @@ data class AiDraft(
     val subjectLinks: Map<Long, Long> = emptyMap(), val teacherLinks: Map<Long, Long> = emptyMap(),
 )
 
-private fun clock(text: String?): Int? {
+internal fun clock(text: String?): Int? {
     val (h, m, half) = Regex("(\\d{1,2})[:.](\\d{2})\\s*([AaPp])?").find(text ?: return null)?.destructured ?: return null
     // Asked for 24-hour times, but some models copy "2.00PM" from the picture.
     val hour = if (half.isEmpty()) h.toInt() else h.toInt() % 12 + if (half.equals("p", true)) 12 else 0

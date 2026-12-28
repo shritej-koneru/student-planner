@@ -2,6 +2,8 @@
 package com.example.studentplanner
 
 import android.Manifest
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -31,7 +33,7 @@ import java.time.LocalDate
 enum class Page(val title: String) {
     Planners("Planners"), Notifications("Notifications"), Timetable("Timetable and Calendar"), Terms("Terms"),
     Holidays("Holidays"), Backup("Backup and restore"), Look("Look and appearance"), Advanced("Advanced"),
-    About("About"), Grading("Grading systems"), AI("AI"), Update("Update"),
+    About("About"), Grading("Grading systems"), AI("AI"), Update("Update"), Widgets("Home screen widgets"),
 }
 
 @Composable
@@ -40,7 +42,7 @@ fun SettingsScreen(nav: Nav) {
         Page.Planners to Icons.Outlined.Layers, Page.Notifications to Icons.Outlined.Notifications,
         Page.Timetable to Icons.Outlined.TableChart, Page.Terms to Icons.Outlined.DateRange,
         Page.Holidays to Icons.Outlined.BeachAccess, Page.Backup to Icons.Outlined.Backup,
-        Page.Look to Icons.Outlined.Palette, Page.AI to Icons.Outlined.AutoAwesome, Page.Update to Icons.Outlined.SystemUpdate, Page.Advanced to Icons.Outlined.Tune, Page.About to Icons.Outlined.Info,
+        Page.Look to Icons.Outlined.Palette, Page.Widgets to Icons.Outlined.Widgets, Page.AI to Icons.Outlined.AutoAwesome, Page.Update to Icons.Outlined.SystemUpdate, Page.Advanced to Icons.Outlined.Tune, Page.About to Icons.Outlined.Info,
     )
     Column(Modifier.verticalScroll(rememberScrollState()).padding(listPadding)) {
         Section {
@@ -84,6 +86,7 @@ fun SettingsPage(vm: PlannerViewModel, nav: Nav, page: Page) {
                 Page.Grading -> Grading(vm)
                 Page.AI -> AiSettings()
                 Page.Update -> UpdateSettings()
+                Page.Widgets -> WidgetList()
             }
         }
     }
@@ -472,6 +475,30 @@ fun TimetableSetup(vm: PlannerViewModel, id: Long?, close: () -> Unit) {
     }
 }
 
+// ---- Widgets ----
+
+/** All the widgets in one place: some launchers only show one at a time, so they are easy to miss. */
+@Composable
+private fun WidgetList() {
+    val context = LocalContext.current
+    val manager = AppWidgetManager.getInstance(context)
+    val canPin = manager.isRequestPinAppWidgetSupported
+    Section {
+        listOf(
+            Triple("Timetable Combo", "Your next class and today's timetable", ComboWidget::class.java),
+            Triple("Timetable Day", "One day's classes, with arrows to change day", DayWidget::class.java),
+            Triple("Timetable Up Next", "The classes coming up", UpNextWidget::class.java),
+            Triple("Agenda List", "Homework, exams and reminders", AgendaListWidget::class.java),
+            Triple("Agenda Week", "A week of your agenda", AgendaWeekWidget::class.java),
+        ).forEach { (name, detail, widget) ->
+            Entry(name, detail) {
+                if (canPin) TextButton({ manager.requestPinAppWidget(ComponentName(context, widget), null, null) }) { Text("Add") }
+            }
+        }
+    }
+    if (!canPin) Text("This home screen can't add widgets from an app. Long-press it, choose Widgets, then Student Planner.", Modifier.padding(12.dp))
+}
+
 // ---- Help ----
 
 @Composable
@@ -485,7 +512,7 @@ fun HelpScreen() {
             Entry("Several timetables", "Settings › Timetable and Calendar › Add Timetable. Pick the one to use from the timetable screen")
             Entry("Track grades", "Add a subject, then add grades to it. Pick the scale in Settings › Advanced")
             Entry("Record lectures", "Recordings keeps recording while the screen is off. Stop it from the notification or the app")
-            Entry("Home screen widgets", "Long-press your home screen, choose Widgets, then Student Planner")
+            Entry("Home screen widgets", "Settings › Home screen widgets, then tap Add")
             Entry("Keep your data safe", "Settings › Backup and restore saves everything to one file")
         }
         Label("Feedback")
